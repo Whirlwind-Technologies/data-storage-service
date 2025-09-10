@@ -1,0 +1,333 @@
+server:
+  port: ${SERVER_PORT:8086}
+  servlet:
+    context-path: /storage
+  shutdown: graceful
+
+spring:
+  application:
+    name: data-storage-service
+
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5005/storage_db}
+    username: ${DB_USER:storage_user}
+    password: ${DB_PASSWORD:storage_pass}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:30}
+      minimum-idle: ${DB_MIN_IDLE:5}
+      connection-timeout: ${DB_CONNECTION_TIMEOUT:30000}
+      idle-timeout: ${DB_IDLE_TIMEOUT:600000}
+      max-lifetime: ${DB_MAX_LIFETIME:1800000}
+      connection-test-query: SELECT 1
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        format_sql: true
+        jdbc:
+          batch_size: 25
+          batch_versioned_data: true
+        order_inserts: true
+        order_updates: true
+        generate_statistics: false
+    show-sql: false
+    open-in-view: false
+
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration
+    table: storage_schema_history
+    baseline-version: 1
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: ${REDIS_TIMEOUT:2000}
+      lettuce:
+        pool:
+          max-active: ${REDIS_POOL_MAX_ACTIVE:20}
+          max-idle: ${REDIS_POOL_MAX_IDLE:10}
+          min-idle: ${REDIS_POOL_MIN_IDLE:5}
+          max-wait: ${REDIS_POOL_MAX_WAIT:2000}
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      acks: all
+      retries: 3
+      properties:
+        schema.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8081}
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        compression.type: snappy
+        linger.ms: 10
+        batch.size: 32768
+    consumer:
+      group-id: data-storage-service
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      properties:
+        isolation.level: read_committed
+        session.timeout.ms: 30000
+        heartbeat.interval.ms: 10000
+        max.poll.records: 10
+        max.poll.interval.ms: 300000
+    topics:
+      # Storage Events
+      storage-created: nnipa.events.storage.created
+      storage-deleted: nnipa.events.storage.deleted
+      storage-updated: nnipa.events.storage.updated
+      storage-versioned: nnipa.events.storage.versioned
+      storage-tiered: nnipa.events.storage.tiered
+      storage-encrypted: nnipa.events.storage.encrypted
+      storage-compressed: nnipa.events.storage.compressed
+      storage-accessed: nnipa.events.storage.accessed
+      # Lifecycle Events
+      lifecycle-policy-applied: nnipa.events.storage.lifecycle.applied
+      lifecycle-transition: nnipa.events.storage.lifecycle.transition
+      lifecycle-expiration: nnipa.events.storage.lifecycle.expiration
+      # Tenant Events (consume)
+      tenant-created: nnipa.events.tenant.created
+      tenant-deactivated: nnipa.events.tenant.deactivated
+      tenant-migrated: nnipa.events.tenant.migrated
+
+  cache:
+    type: caffeine
+    caffeine:
+      spec: maximumSize=10000,expireAfterWrite=5m
+    cache-names:
+      - storage-metadata
+      - storage-locations
+      - storage-schemas
+      - storage-policies
+      - tenant-configs
+
+# Storage Configuration
+storage:
+  # Default storage backend
+  default-backend: ${STORAGE_DEFAULT_BACKEND:s3}
+
+  # Multi-backend configuration
+  backends:
+    s3:
+      enabled: ${S3_ENABLED:true}
+      endpoint: ${S3_ENDPOINT:https://s3.amazonaws.com}
+      region: ${S3_REGION:us-east-1}
+      access-key: ${S3_ACCESS_KEY:your-access-key}
+      secret-key: ${S3_SECRET_KEY:your-secret-key}
+      bucket-prefix: ${S3_BUCKET_PREFIX:nnipa-storage}
+      path-style-access: ${S3_PATH_STYLE:false}
+      multipart-threshold: 10485760  # 10MB
+      multipart-min-part-size: 5242880  # 5MB
+
+    azure:
+      enabled: ${AZURE_ENABLED:false}
+      connection-string: ${AZURE_CONNECTION_STRING:}
+      container-prefix: ${AZURE_CONTAINER_PREFIX:nnipa-storage}
+      default-tier: ${AZURE_DEFAULT_TIER:HOT}
+
+    gcs:
+      enabled: ${GCS_ENABLED:false}
+      project-id: ${GCS_PROJECT_ID:}
+      credentials-path: ${GCS_CREDENTIALS_PATH:}
+      bucket-prefix: ${GCS_BUCKET_PREFIX:nnipa-storage}
+
+    minio:
+      enabled: ${MINIO_ENABLED:false}
+      endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+      access-key: ${MINIO_ACCESS_KEY:minioadmin}
+      secret-key: ${MINIO_SECRET_KEY:minioadmin}
+      bucket-prefix: ${MINIO_BUCKET_PREFIX:nnipa-storage}
+
+    filesystem:
+      enabled: ${FS_ENABLED:true}
+      base-path: ${FS_BASE_PATH:/var/nnipa/storage}
+      max-file-size: ${FS_MAX_FILE_SIZE:10737418240}  # 10GB
+
+  # Storage tiers configuration
+  tiers:
+    hot:
+      backends: [s3, azure, gcs, minio, filesystem]
+      retention-days: 30
+      compression: none
+    warm:
+      backends: [s3, azure, gcs]
+      retention-days: 90
+      compression: gzip
+    cold:
+      backends: [s3, azure]
+      retention-days: 365
+      compression: zstd
+    archive:
+      backends: [s3]
+      retention-days: 2555  # 7 years
+      compression: zstd
+
+  # Lifecycle policies
+  lifecycle:
+    enabled: ${LIFECYCLE_ENABLED:true}
+    scan-interval: ${LIFECYCLE_SCAN_INTERVAL:3600000}  # 1 hour
+    batch-size: ${LIFECYCLE_BATCH_SIZE:100}
+    transition-rules:
+      hot-to-warm: 30
+      warm-to-cold: 90
+      cold-to-archive: 365
+      archive-to-delete: 2555
+
+  # Versioning configuration
+  versioning:
+    enabled: ${VERSIONING_ENABLED:true}
+    max-versions: ${MAX_VERSIONS:10}
+    retention-days: ${VERSION_RETENTION_DAYS:30}
+    auto-cleanup: ${VERSION_AUTO_CLEANUP:true}
+
+  # Encryption configuration
+  encryption:
+    enabled: ${ENCRYPTION_ENABLED:true}
+    algorithm: ${ENCRYPTION_ALGORITHM:AES256}
+    key-rotation-days: ${KEY_ROTATION_DAYS:90}
+    master-key-provider: ${MASTER_KEY_PROVIDER:vault}  # vault, kms, local
+
+  # Compression configuration
+  compression:
+    enabled: ${COMPRESSION_ENABLED:true}
+    min-size: ${COMPRESSION_MIN_SIZE:1048576}  # 1MB
+    algorithms:
+      gzip:
+        level: 6
+      zstd:
+        level: 3
+      snappy:
+        enabled: true
+
+  # Data formats
+  formats:
+    supported:
+      - CSV
+      - JSON
+      - PARQUET
+      - AVRO
+      - ORC
+      - EXCEL
+      - XML
+      - BINARY
+
+    default-format: ${DEFAULT_FORMAT:PARQUET}
+
+    csv:
+      delimiter: ","
+      quote-char: "\""
+      escape-char: "\\"
+      header: true
+
+    parquet:
+      compression: SNAPPY
+      page-size: 1048576
+      row-group-size: 134217728
+      enable-dictionary: true
+
+    avro:
+      compression: SNAPPY
+      sync-interval: 16384
+
+  # Multi-tenancy
+  multi-tenancy:
+    isolation-level: ${TENANT_ISOLATION:LOGICAL}  # PHYSICAL, LOGICAL, HYBRID
+    partition-strategy: ${PARTITION_STRATEGY:HASH}  # HASH, RANGE, LIST
+    sharding:
+      enabled: ${SHARDING_ENABLED:true}
+      shard-count: ${SHARD_COUNT:16}
+      rebalance-interval: ${REBALANCE_INTERVAL:86400000}  # 24 hours
+
+# Resilience Configuration
+resilience4j:
+  circuitbreaker:
+    instances:
+      storage-backend:
+        failure-rate-threshold: 50
+        slow-call-rate-threshold: 50
+        slow-call-duration-threshold: 2s
+        permitted-number-of-calls-in-half-open-state: 3
+        sliding-window-size: 10
+        sliding-window-type: COUNT_BASED
+        minimum-number-of-calls: 5
+        wait-duration-in-open-state: 30s
+        automatic-transition-from-open-to-half-open-enabled: true
+
+  retry:
+    instances:
+      storage-backend:
+        max-attempts: 3
+        wait-duration: 1s
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+        retry-exceptions:
+          - java.io.IOException
+          - java.net.SocketTimeoutException
+
+  bulkhead:
+    instances:
+      storage-backend:
+        max-concurrent-calls: 25
+        max-wait-duration: 10s
+
+# Actuator Configuration
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus,circuitbreakers
+      base-path: /actuator
+  endpoint:
+    health:
+      show-details: always
+      probes:
+        enabled: true
+  health:
+    circuitbreakers:
+      enabled: true
+    diskspace:
+      enabled: true
+      threshold: 10737418240  # 10GB
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+    tags:
+      application: ${spring.application.name}
+      environment: ${spring.profiles.active}
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+
+# Logging Configuration
+logging:
+  level:
+    root: ${LOG_LEVEL_ROOT:INFO}
+    com.nnipa.storage: ${LOG_LEVEL_APP:DEBUG}
+    org.springframework.web: ${LOG_LEVEL_WEB:INFO}
+    org.springframework.security: ${LOG_LEVEL_SECURITY:INFO}
+    org.hibernate.SQL: ${LOG_LEVEL_SQL:WARN}
+    org.hibernate.type.descriptor.sql: ${LOG_LEVEL_SQL_TRACE:WARN}
+    org.springframework.kafka: ${LOG_LEVEL_KAFKA:INFO}
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss} - %msg%n"
+    file: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"
+  file:
+    name: logs/data-storage-service.log
+    max-size: 100MB
+    max-history: 30
